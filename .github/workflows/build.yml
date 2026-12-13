@@ -18,6 +18,17 @@ jobs:
           case "$URL" in https://*) ;; *) echo "::error::server-url.txt ต้องขึ้นต้นด้วย https://"; exit 1;; esac
           printf 'enum Config {\n    static let serverURL = "%s"\n}\n' "$URL" > "$P/Shared/Config.swift"
           echo "PROJ=$P" >> "$GITHUB_ENV"
+      - name: Bundle three.js into the app (offline, no CDN)
+        run: |
+          set -e
+          W="$GITHUB_WORKSPACE/$PROJ/Momday/Web"
+          mkdir -p "$W/vendor/three/build" "$W/vendor/three/examples/jsm/loaders"
+          cd "$RUNNER_TEMP" && npm pack three@0.170.0 --silent && tar -xzf three-0.170.0.tgz
+          cp package/build/three.module.js "$W/vendor/three/build/"
+          cp package/build/three.core.js "$W/vendor/three/build/" 2>/dev/null || true
+          for d in controls exporters utils environments; do cp -R "package/examples/jsm/$d" "$W/vendor/three/examples/jsm/"; done
+          for l in GLTFLoader OBJLoader STLLoader; do cp "package/examples/jsm/loaders/$l.js" "$W/vendor/three/examples/jsm/loaders/"; done
+          test -f "$W/vendor/three/build/three.module.js" && du -sh "$W/vendor"
       - name: Install XcodeGen and generate the Xcode project
         run: |
           brew install xcodegen

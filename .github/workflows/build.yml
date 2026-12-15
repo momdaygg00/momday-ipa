@@ -37,8 +37,8 @@ jobs:
 
           P="$(dirname "$(find work -name project.yml | head -n1)")"
 
-          test -n "$P" && test -f "$P/project.yml" || {
-            echo "::error::ไม่พบ project.yml ใน project.zip"
+          test -f "$P/project.yml" || {
+            echo "::error::ไม่พบ project.yml"
             exit 1
           }
 
@@ -59,7 +59,7 @@ jobs:
 
           echo "PROJ=$P" >> "$GITHUB_ENV"
 
-      - name: Bundle three.js into the app
+      - name: Bundle three.js
         run: |
           set -e
 
@@ -92,57 +92,45 @@ jobs:
 
           du -sh "$W/vendor"
 
-      - name: Validate CONTENT_KEY
+      - name: Validate and encrypt web files
         env:
           CONTENT_KEY: ${{ secrets.CONTENT_KEY }}
         run: |
           set -e
 
-          if [ -z "$CONTENT_KEY" ]; then
-            echo "::error::GitHub Actions ไม่ได้รับ CONTENT_KEY"
-            echo "::error::ตรวจสอบ Repository Secrets หรือ Environment Secrets"
+          KEY="$(printf '%s' "$CONTENT_KEY" | tr -d '[:space:]')"
+
+          if [ -z "$KEY" ]; then
+            echo "::error::ไม่พบ CONTENT_KEY ใน GitHub Secrets"
             exit 2
           fi
 
-          if ! printf '%s' "$CONTENT_KEY" | \
-            node -e '
-              let s = "";
-              process.stdin.setEncoding("utf8");
-              process.stdin.on("data", d => s += d);
-              process.stdin.on("end", () => {
-                const b = Buffer.from(s, "base64");
-                const valid =
-                  /^[A-Za-z0-9+/]{43}=$/.test(s) &&
-                  b.length === 32 &&
-                  b.toString("base64") === s;
+          printf '%s' "$KEY" | node -e '
+            let s = "";
+            process.stdin.on("data", d => s += d);
+            process.stdin.on("end", () => {
+              const b = Buffer.from(s, "base64");
 
-                if (!valid) {
-                  console.error("CONTENT_KEY ต้องเป็น Base64 ของ 32 ไบต์");
-                  process.exitCode = 1;
-                } else {
-                  console.log("CONTENT_KEY format: OK");
-                }
-              });
-            '
-          then
-            echo "::error::CONTENT_KEY ไม่ถูกต้อง"
-            exit 2
-          fi
+              if (
+                !/^[A-Za-z0-9+/]{43}=$/.test(s) ||
+                b.length !== 32 ||
+                b.toString("base64") !== s
+              ) {
+                console.error("CONTENT_KEY ต้องเป็น Base64 ของ 32 ไบต์");
+                process.exit(2);
+              }
 
-      - name: Encrypt web files
-        env:
-          CONTENT_KEY: ${{ secrets.CONTENT_KEY }}
-        run: |
-          set -e
+              console.log("CONTENT_KEY format OK");
+            });
+          '
 
           node "$GITHUB_WORKSPACE/$PROJ/tools/encrypt-web.mjs" \
             "$GITHUB_WORKSPACE/$PROJ/Momday/Web" \
-            "$CONTENT_KEY"
+            "$KEY"
 
       - name: Install XcodeGen
         run: |
           brew install xcodegen
-
           cd "$PROJ"
           xcodegen generate
 
@@ -154,7 +142,6 @@ jobs:
           cd "$PROJ"
 
           for T in Momday MomdayAdmin; do
-
             echo "=== building $T ==="
 
             xcodebuild \
@@ -183,7 +170,6 @@ jobs:
               Payload/
 
             zip -qr "$GITHUB_WORKSPACE/$T-unsigned.ipa" Payload
-
           done
 
           ls -lh "$GITHUB_WORKSPACE"/*.ipa
@@ -202,4 +188,4 @@ jobs:
             Momday-unsigned.ipa \
             MomdayAdmin-unsigned.ipa \
             --title "Build ${{ github.run_number }}" \
-            --notes "unsigned IPA — เซ็นด้วยวิธีที่คุณใช้อยู่"
+            --notes "unsigned IPA — Sideload with your preferred signing method"

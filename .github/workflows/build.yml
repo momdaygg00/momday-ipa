@@ -29,6 +29,15 @@ jobs:
           for d in controls exporters utils environments; do cp -R "package/examples/jsm/$d" "$W/vendor/three/examples/jsm/"; done
           for l in GLTFLoader OBJLoader STLLoader; do cp "package/examples/jsm/loaders/$l.js" "$W/vendor/three/examples/jsm/loaders/"; done
           test -f "$W/vendor/three/build/three.module.js" && du -sh "$W/vendor"
+      - name: Encrypt the web files inside the app (the key only comes from the licence server)
+        env:
+          CONTENT_KEY: ${{ secrets.CONTENT_KEY }}
+        run: |
+          if [ -z "$CONTENT_KEY" ]; then
+            echo "::warning::ไม่มี secret CONTENT_KEY — ไฟล์เว็บในแอพจะไม่ถูกเข้ารหัส (ใครได้ IPA ไปก็แกะอ่านได้)"
+            exit 0
+          fi
+          node "$GITHUB_WORKSPACE/$PROJ/tools/encrypt-web.mjs" "$GITHUB_WORKSPACE/$PROJ/Momday/Web" "$CONTENT_KEY"
       - name: Install XcodeGen and generate the Xcode project
         run: |
           brew install xcodegen

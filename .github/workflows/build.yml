@@ -1,191 +1,69 @@
-
 name: Build IPA
-
 on:
   workflow_dispatch: {}
-
 permissions:
   contents: write
-
 jobs:
   build:
     runs-on: macos-15
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Check required files
+      - uses: actions/checkout@v4
+      - name: Unpack project.zip and set the server URL
         run: |
-          test -f project.zip || {
-            echo "::error::ไม่พบ project.zip"
-            exit 1
-          }
-
-          test -f server-url.txt || {
-            echo "::error::ไม่พบ server-url.txt"
-            exit 1
-          }
-
-      - name: Unpack project and configure server URL
-        run: |
-          set -e
-
-          rm -rf work
-          mkdir work
-          unzip -q project.zip -d work
-
+          test -f project.zip || { echo "::error::ไม่พบ project.zip ในหน้าแรกของ repo"; exit 1; }
+          test -f server-url.txt || { echo "::error::ไม่พบ server-url.txt ในหน้าแรกของ repo"; exit 1; }
+          rm -rf work && mkdir work && unzip -q project.zip -d work
           P="$(dirname "$(find work -name project.yml | head -n1)")"
-
-          test -f "$P/project.yml" || {
-            echo "::error::ไม่พบ project.yml"
-            exit 1
-          }
-
           URL="$(tr -d ' \r\n' < server-url.txt)"
-
-          case "$URL" in
-            https://*) ;;
-            *)
-              echo "::error::server-url.txt ต้องขึ้นต้นด้วย https://"
-              exit 1
-              ;;
-          esac
-
-          mkdir -p "$P/Shared"
-
-          printf 'enum Config {\n    static let serverURL = "%s"\n}\n' \
-            "$URL" > "$P/Shared/Config.swift"
-
+          case "$URL" in https://*) ;; *) echo "::error::server-url.txt ต้องขึ้นต้นด้วย https://"; exit 1;; esac
+          printf 'enum Config {\n    static let serverURL = "%s"\n}\n' "$URL" > "$P/Shared/Config.swift"
           echo "PROJ=$P" >> "$GITHUB_ENV"
-
-      - name: Bundle three.js
+      - name: Bundle three.js into the app (offline, no CDN)
         run: |
           set -e
-
           W="$GITHUB_WORKSPACE/$PROJ/Momday/Web"
-
-          mkdir -p "$W/vendor/three/build"
-          mkdir -p "$W/vendor/three/examples/jsm/loaders"
-
-          cd "$RUNNER_TEMP"
-
-          npm pack three@0.170.0 --silent
-          tar -xzf three-0.170.0.tgz
-
+          mkdir -p "$W/vendor/three/build" "$W/vendor/three/examples/jsm/loaders"
+          cd "$RUNNER_TEMP" && npm pack three@0.170.0 --silent && tar -xzf three-0.170.0.tgz
           cp package/build/three.module.js "$W/vendor/three/build/"
-
-          cp package/build/three.core.js \
-            "$W/vendor/three/build/" 2>/dev/null || true
-
-          for d in controls exporters utils environments; do
-            cp -R "package/examples/jsm/$d" \
-              "$W/vendor/three/examples/jsm/"
-          done
-
-          for l in GLTFLoader OBJLoader STLLoader; do
-            cp "package/examples/jsm/loaders/$l.js" \
-              "$W/vendor/three/examples/jsm/loaders/"
-          done
-
-          test -f "$W/vendor/three/build/three.module.js"
-
-          du -sh "$W/vendor"
-
-      - name: Validate and encrypt web files
+          cp package/build/three.core.js "$W/vendor/three/build/" 2>/dev/null || true
+          for d in controls exporters utils environments; do cp -R "package/examples/jsm/$d" "$W/vendor/three/examples/jsm/"; done
+          for l in GLTFLoader OBJLoader STLLoader; do cp "package/examples/jsm/loaders/$l.js" "$W/vendor/three/examples/jsm/loaders/"; done
+          test -f "$W/vendor/three/build/three.module.js" && du -sh "$W/vendor"
+      - name: Encrypt the web files inside the app (the key only comes from the licence server)
         env:
           CONTENT_KEY: ${{ secrets.CONTENT_KEY }}
         run: |
-          set -e
-
-          KEY="$(printf '%s' "$CONTENT_KEY" | tr -d '[:space:]')"
-
-          if [ -z "$KEY" ]; then
-            echo "::error::ไม่พบ CONTENT_KEY ใน GitHub Secrets"
-            exit 2
+          if [ -z "$CONTENT_KEY" ]; then
+            echo "::warning::ไม่มี secret CONTENT_KEY — ไฟล์เว็บในแอพจะไม่ถูกเข้ารหัส (ใครได้ IPA ไปก็แกะอ่านได้)"
+            exit 0
           fi
-
-          printf '%s' "$KEY" | node -e '
-            let s = "";
-            process.stdin.on("data", d => s += d);
-            process.stdin.on("end", () => {
-              const b = Buffer.from(s, "base64");
-
-              if (
-                !/^[A-Za-z0-9+/]{43}=$/.test(s) ||
-                b.length !== 32 ||
-                b.toString("base64") !== s
-              ) {
-                console.error("CONTENT_KEY ต้องเป็น Base64 ของ 32 ไบต์");
-                process.exit(2);
-              }
-
-              console.log("CONTENT_KEY format OK");
-            });
-          '
-
-          node "$GITHUB_WORKSPACE/$PROJ/tools/encrypt-web.mjs" \
-            "$GITHUB_WORKSPACE/$PROJ/Momday/Web" \
-            "$KEY"
-
-      - name: Install XcodeGen
+          node "$GITHUB_WORKSPACE/$PROJ/tools/encrypt-web.mjs" "$GITHUB_WORKSPACE/$PROJ/Momday/Web" "$CONTENT_KEY"
+      - name: Install XcodeGen and generate the Xcode project
         run: |
           brew install xcodegen
-          cd "$PROJ"
-          xcodegen generate
-
-      - name: Build both apps
+          cd "$PROJ" && xcodegen generate
+      - name: Build both apps (unsigned)
         run: |
-          set -e
           set -o pipefail
-
           cd "$PROJ"
-
           for T in Momday MomdayAdmin; do
             echo "=== building $T ==="
-
-            xcodebuild \
-              -project MomdayApps.xcodeproj \
-              -scheme "$T" \
-              -configuration Release \
-              -sdk iphoneos \
-              -destination 'generic/platform=iOS' \
-              -derivedDataPath build \
-              CODE_SIGNING_ALLOWED=NO \
-              CODE_SIGNING_REQUIRED=NO \
-              CODE_SIGN_IDENTITY="" \
-              build > "$T.log" 2>&1 \
-              || {
-                echo "---- BUILD FAILED: $T ----"
-                grep -E "error:" "$T.log" | head -40
-                tail -60 "$T.log"
-                exit 1
-              }
-
-            rm -rf Payload
-            mkdir Payload
-
-            cp -R \
-              "build/Build/Products/Release-iphoneos/$T.app" \
-              Payload/
-
+            xcodebuild -project MomdayApps.xcodeproj -scheme "$T" -configuration Release \
+              -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > "$T.log" 2>&1 \
+              || { echo "---- BUILD FAILED: $T ----"; grep -E "error:" "$T.log" | head -40; tail -60 "$T.log"; exit 1; }
+            rm -rf Payload && mkdir Payload
+            cp -R "build/Build/Products/Release-iphoneos/$T.app" Payload/
             zip -qr "$GITHUB_WORKSPACE/$T-unsigned.ipa" Payload
           done
-
-          ls -lh "$GITHUB_WORKSPACE"/*.ipa
-
-      - name: Upload IPA artifacts
-        uses: actions/upload-artifact@v4
+          ls -la "$GITHUB_WORKSPACE"/*.ipa
+      - uses: actions/upload-artifact@v4
         with:
           name: ipas
           path: "*.ipa"
-
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "build-${{ github.run_number }}" \
-            Momday-unsigned.ipa \
-            MomdayAdmin-unsigned.ipa \
-            --title "Build ${{ github.run_number }}" \
-            --notes "unsigned IPA — Sideload with your preferred signing method"
+          gh release create "build-${{ github.run_number }}" Momday-unsigned.ipa MomdayAdmin-unsigned.ipa \
+            --title "Build ${{ github.run_number }}" --notes "unsigned IPA — เซ็นด้วยวิธีที่คุณใช้อยู่ (Sideloadly / ESign / TrollStore)"

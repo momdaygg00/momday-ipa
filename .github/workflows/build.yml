@@ -33,11 +33,16 @@ jobs:
         env:
           CONTENT_KEY: ${{ secrets.CONTENT_KEY }}
         run: |
-          if [ -z "$CONTENT_KEY" ]; then
-            echo "::warning::ไม่มี secret CONTENT_KEY — ไฟล์เว็บในแอพจะไม่ถูกเข้ารหัส (ใครได้ IPA ไปก็แกะอ่านได้)"
+          K="$(printf '%s' "$CONTENT_KEY" | tr -d ' \r\n\t')"
+          if [ -z "$K" ]; then
+            echo "::warning::ไม่มี secret CONTENT_KEY (หรือค่าว่างเปล่า) — ไฟล์เว็บในแอพจะไม่ถูกเข้ารหัส"
             exit 0
           fi
-          node "$GITHUB_WORKSPACE/$PROJ/tools/encrypt-web.mjs" "$GITHUB_WORKSPACE/$PROJ/Momday/Web" "$CONTENT_KEY"
+          if ! printf '%s' "$K" | LC_ALL=C grep -Eq '^[A-Za-z0-9+/]{43}=$'; then
+            echo "::error::ค่า secret CONTENT_KEY ใน GitHub ไม่ถูกรูปแบบ (ต้องเป็นข้อความ base64 ยาว 44 ตัว ลงท้ายด้วย = บรรทัดเดียว ไม่มีคำอธิบาย/วงเล็บ/ภาษาไทยปน). ไปที่ Settings > Secrets and variables > Actions > CONTENT_KEY > Update แล้ววางบรรทัดกุญแจจากไฟล์ secrets ใหม่"
+            exit 1
+          fi
+          node "$GITHUB_WORKSPACE/$PROJ/tools/encrypt-web.mjs" "$GITHUB_WORKSPACE/$PROJ/Momday/Web" "$K"
       - name: Install XcodeGen and generate the Xcode project
         run: |
           brew install xcodegen
